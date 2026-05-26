@@ -32,7 +32,7 @@ _openai_client = AzureOpenAI(
     api_version=settings.azure_openai_api_version,
 )
 
-EMBEDDING_DIMENSIONS = 1536  # text-embedding-3-small
+EMBEDDING_DIMENSIONS = 1536
 
 
 class AzureSearchService:
@@ -62,7 +62,7 @@ class AzureSearchService:
             SimpleField(name="id", type=SearchFieldDataType.String, key=True, filterable=True),
             SearchableField(name="full_name", type=SearchFieldDataType.String),
             SimpleField(name="email", type=SearchFieldDataType.String, filterable=True),
-            SearchableField(name="skills_text", type=SearchFieldDataType.String),   # joined skill string
+            SearchableField(name="skills_text", type=SearchFieldDataType.String),
             SimpleField(name="seniority", type=SearchFieldDataType.String, filterable=True, facetable=True),
             SimpleField(name="location", type=SearchFieldDataType.String, filterable=True, facetable=True),
             SimpleField(name="availability", type=SearchFieldDataType.String, filterable=True),

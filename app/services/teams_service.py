@@ -6,8 +6,8 @@ Handles communication with Microsoft Teams via Microsoft Graph API.
 import httpx
 import msal
 import logging
-from typing import List, Dict, Any, Optional
-from datetime import datetime, timedelta
+from typing import List, Dict, Any
+from datetime import datetime, timedelta, timezone
 from app.core.config import get_settings
 
 logger = logging.getLogger(__name__)
@@ -101,7 +101,7 @@ class TeamsService:
         
         # Filter by date if needed
         if days_back:
-            cutoff = datetime.utcnow() - timedelta(days=days_back)
+            cutoff = datetime.now(timezone.utc) - timedelta(days=days_back)
             messages = [
                 msg for msg in messages
                 if datetime.fromisoformat(msg.get("createdDateTime", "").replace("Z", "+00:00")) > cutoff
@@ -127,7 +127,7 @@ class TeamsService:
             message_id: The ID of the message
         
         Returns:
-            List of attachment metadata dicts
+            List of attachment metadata dicts with Graph API download URLs
         """
         url = f"{self.GRAPH_BASE}/teams/{team_id}/channels/{channel_id}/messages/{message_id}"
         
@@ -143,29 +143,158 @@ class TeamsService:
         for att in attachments:
             content_type = att.get("contentType", "")
             name = att.get("name", "")
+            content_url = att.get("contentUrl", "")
             
             if content_type == "reference" and name.lower().endswith((".pdf", ".docx", ".doc")):
-                file_attachments.append(att)
+                # For SharePoint files, convert the SharePoint URL to Graph API download URL
+                # contentUrl format: https://domain.sharepoint.com/sites/site/library/file.pdf
+                # We need to use Graph API to download it properly
+                
+                # Extract the web URL and create a proper download structure
+                att_data = {
+                    "name": name,
+                    "contentUrl": content_url,
+                    "contentType": content_type,
+                }
+                file_attachments.append(att_data)
         
         logger.info(f"Found {len(file_attachments)} CV attachments in message {message_id}")
         return file_attachments
 
-    # ── Download File from Teams ─────────────────────────────────────────────
+    # ── Download File from SharePoint URL via Graph API ─────────────────────
 
-    async def download_file_from_teams(self, content_url: str) -> bytes:
+    async def download_file_from_sharepoint_url(self, sharepoint_url: str, file_name: str, team_id: str) -> bytes:
         """
-        Download a file from Teams using its content URL.
+        Download a file from SharePoint using Graph API.
+        Parse the SharePoint URL to extract site and file path.
         
         Args:
-            content_url: The download URL for the file
+            sharepoint_url: SharePoint URL from Teams attachment
+            file_name: Name of the file
+            team_id: The Team ID (used as fallback)
         
         Returns:
             File bytes
         """
-        async with httpx.AsyncClient(timeout=120) as client:
-            resp = await client.get(content_url, headers=self._headers())
-            resp.raise_for_status()
-            return resp.content
+        try:
+            import urllib.parse
+            
+            logger.info(f"Attempting to download from SharePoint URL: {sharepoint_url}")
+            
+            async with httpx.AsyncClient(timeout=120, follow_redirects=True) as client:
+                # Parse SharePoint URL to extract domain, site, and file path
+                # Example: https://tenant.sharepoint.com/sites/SiteName/Shared%20Documents/file.pdf
+                
+                decoded_url = urllib.parse.unquote(sharepoint_url)
+                
+                # Extract components
+                if "sharepoint.com/sites/" in decoded_url:
+                    # Extract domain and site name
+                    parts = decoded_url.split("sharepoint.com/sites/")
+                    domain = parts[0] + "sharepoint.com"
+                    remainder = parts[1]
+                    
+                    # Extract site name (everything before next /)
+                    site_parts = remainder.split("/", 1)
+                    site_name = site_parts[0]
+                    
+                    # Get the site using Graph API
+                    # Format: /sites/{hostname}:/sites/{site-name}
+                    hostname = domain.replace("https://", "").replace("http://", "")
+                    site_url = f"{self.GRAPH_BASE}/sites/{hostname}:/sites/{site_name}"
+                    
+                    logger.info(f"Getting SharePoint site: {site_url}")
+                    
+                    resp = await client.get(site_url, headers=self._headers())
+                    resp.raise_for_status()
+                    site_data = resp.json()
+                    site_id = site_data.get("id")
+                    
+                    if not site_id:
+                        raise ValueError(f"Could not get site ID for {site_name}")
+                    
+                    logger.info(f"Got site ID: {site_id}")
+                    
+                    # Get the default drive for this site
+                    drive_url = f"{self.GRAPH_BASE}/sites/{site_id}/drive"
+                    
+                    resp = await client.get(drive_url, headers=self._headers())
+                    resp.raise_for_status()
+                    drive_data = resp.json()
+                    drive_id = drive_data.get("id")
+                    
+                    if not drive_id:
+                        raise ValueError("Could not get drive ID for site")
+                    
+                    logger.info(f"Got drive ID: {drive_id}")
+                    
+                    # Extract file path from URL
+                    if "/Shared Documents/" in decoded_url:
+                        file_path = decoded_url.split("/Shared Documents/")[1]
+                    elif "/Shared%20Documents/" in sharepoint_url:
+                        file_path = sharepoint_url.split("/Shared%20Documents/")[1]
+                        file_path = urllib.parse.unquote(file_path)
+                    else:
+                        # Try just using the filename
+                        file_path = file_name
+                    
+                    # Remove query parameters
+                    file_path = file_path.split('?')[0]
+                    
+                    logger.info(f"Trying to get file at path: {file_path}")
+                    
+                    # Try to get the file by path
+                    encoded_path = urllib.parse.quote(file_path)
+                    file_url = f"{self.GRAPH_BASE}/drives/{drive_id}/root:/{encoded_path}"
+                    
+                    resp = await client.get(file_url, headers=self._headers())
+                    
+                    if resp.status_code == 200:
+                        file_item = resp.json()
+                        item_id = file_item.get("id")
+                        
+                        logger.info(f"Found file with ID: {item_id}")
+                        
+                        # Download the file content
+                        download_url = f"{self.GRAPH_BASE}/drives/{drive_id}/items/{item_id}/content"
+                        
+                        resp = await client.get(download_url, headers=self._headers())
+                        resp.raise_for_status()
+                        
+                        logger.info(f"✅ Downloaded {file_name} from SharePoint via Graph API")
+                        return resp.content
+                    else:
+                        raise ValueError(f"File not found at path: {file_path} (Status: {resp.status_code})")
+                else:
+                    raise ValueError(f"Unsupported SharePoint URL format: {sharepoint_url}")
+                
+        except Exception as e:
+            logger.error(f"Failed to download {file_name} from SharePoint via Graph API: {e}")
+            raise
+
+    # ── Download File from Teams ─────────────────────────────────────────────
+
+    async def download_file_from_teams(self, content_url: str, file_name: str, team_id: str) -> bytes:
+        """
+        Download a file from Teams/SharePoint using its content URL.
+        
+        Args:
+            content_url: The download URL for the file (SharePoint URL from Teams)
+            file_name: Name of the file
+            team_id: The Team ID
+        
+        Returns:
+            File bytes
+        """
+        # For SharePoint URLs from Teams, use the Graph API method
+        if "sharepoint.com" in content_url:
+            return await self.download_file_from_sharepoint_url(content_url, file_name, team_id)
+        else:
+            # For other URLs, try direct download with auth
+            async with httpx.AsyncClient(timeout=120) as client:
+                resp = await client.get(content_url, headers=self._headers())
+                resp.raise_for_status()
+                return resp.content
 
     # ── Get CV Files from Teams Channel ──────────────────────────────────────
 
@@ -207,6 +336,7 @@ class TeamsService:
                         cv_files.append({
                             "name": file_name,
                             "content_url": content_url,
+                            "team_id": team_id,
                             "message_id": message_id,
                             "created_date": message.get("createdDateTime", ""),
                             "from": message.get("from", {}).get("user", {}).get("displayName", "Unknown"),

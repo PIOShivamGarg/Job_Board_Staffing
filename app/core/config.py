@@ -28,9 +28,9 @@ class Settings(BaseSettings):
     teams_tenant_id: str = ""
     teams_client_id: str = ""
     teams_client_secret: str = ""
-    teams_team_id: str = ""  # The Team ID containing hiring channels
-    teams_channel_id: str = ""  # The channel ID to monitor (e.g., US Hiring Channel)
-    teams_days_back: int = 30  # How many days back to search for CVs
+    teams_team_id: str = ""
+    teams_channel_id: str = ""
+    teams_days_back: int = 30
     
     # Local file ingestion (for testing without SharePoint)
     local_cv_folder: str = "./local_cvs"

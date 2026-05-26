@@ -131,8 +131,8 @@ class MatchingEngine:
             exp_score * WEIGHTS["experience"] +
             avail_score * WEIGHTS["availability"] +
             loc_score * WEIGHTS["location"] +
-            0.5 * WEIGHTS["interview_score"] +   # neutral for now
-            0.5 * WEIGHTS["domain_fit"]           # neutral for now
+            0.5 * WEIGHTS["interview_score"] +
+            0.5 * WEIGHTS["domain_fit"]
         )
 
         return round(total * 100, 1), matched_skills, missing_skills

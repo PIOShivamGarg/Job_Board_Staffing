@@ -8,7 +8,6 @@ from app.core.config import get_settings
 from app.services.search_service import AzureSearchService
 from app.api import ingest, search, candidates
 
-# Configure logging
 logging.basicConfig(
     level=logging.INFO,
     format="%(asctime)s - %(name)s - %(levelname)s - %(message)s"
@@ -29,7 +28,6 @@ async def lifespan(app: FastAPI):
     await init_db()
     logger.info("Database initialized successfully")
     
-    # Create Azure AI Search index if configured (OPTIONAL for Phase 1)
     settings = get_settings()
     if settings.azure_search_endpoint and settings.azure_search_api_key:
         logger.info("Setting up Azure AI Search index...")
@@ -61,20 +59,18 @@ app = FastAPI(
 # CORS middleware
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],  # In production, specify actual origins
+    allow_origins=["*"],
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
 )
 
 
-# Include routers
 app.include_router(ingest.router)
 app.include_router(search.router)
 app.include_router(candidates.router)
 
 
-# Health check endpoint
 @app.get("/health", tags=["Health"])
 async def health_check():
     """
@@ -87,7 +83,6 @@ async def health_check():
     }
 
 
-# Root endpoint
 @app.get("/", tags=["Root"])
 async def root():
     """

@@ -102,7 +102,6 @@ class SharePointService:
             True if upload successful, False otherwise
         """
         try:
-            # Build the destination path: /All_CVs/{source}/{file_name}
             archive_folder = settings.sharepoint_archive_folder_path.strip("/")
             destination_path = f"{archive_folder}/{source}/{file_name}"
             
@@ -125,7 +124,7 @@ class SharePointService:
                 )
                 
                 if resp.status_code in (200, 201):
-                    logger.info(f"✅ Uploaded {file_name} to SharePoint: /{destination_path}")
+                    logger.info(f"Uploaded {file_name} to SharePoint: /{destination_path}")
                     return True
                 else:
                     logger.error(f"Failed to upload {file_name}: {resp.status_code} - {resp.text}")

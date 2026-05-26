@@ -1,5 +1,4 @@
 import logging
-from typing import List
 from pathlib import Path
 from fastapi import APIRouter, Depends, HTTPException, UploadFile, File
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -399,6 +398,7 @@ async def ingest_from_teams(db: AsyncSession = Depends(get_db)):
             try:
                 file_name = file_info["name"]
                 content_url = file_info["content_url"]
+                team_id = file_info["team_id"]
                 
                 # Generate deterministic ID
                 candidate_id = cv_parser.generate_candidate_id(file_name)
@@ -408,8 +408,12 @@ async def ingest_from_teams(db: AsyncSession = Depends(get_db)):
                     logger.info(f"Candidate {candidate_id} already exists, skipping")
                     continue
                 
-                # Download file from Teams
-                file_bytes = await teams_service.download_file_from_teams(content_url)
+                # Download file from Teams (using Graph API for SharePoint files)
+                file_bytes = await teams_service.download_file_from_teams(
+                    content_url=content_url,
+                    file_name=file_name,
+                    team_id=team_id
+                )
                 
                 # Parse CV
                 candidate_data = cv_parser.process(

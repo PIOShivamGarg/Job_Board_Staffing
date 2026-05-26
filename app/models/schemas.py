@@ -1,4 +1,4 @@
-from pydantic import BaseModel, EmailStr
+from pydantic import BaseModel
 from typing import Optional, List
 from datetime import datetime
 
@@ -39,15 +39,15 @@ class CandidateOut(CandidateBase):
 # ── Search ──────────────────────────────────────────────────────────────────
 
 class SearchRequest(BaseModel):
-    query: str                              # e.g. "React + Node engineers available in 2 weeks"
-    top: int = 10                           # number of results
-    filters: Optional[dict] = {}            # e.g. {"location": "India", "seniority": "Senior"}
+    query: str
+    top: int = 10
+    filters: Optional[dict] = {}
 
 
 class MatchedCandidate(BaseModel):
     candidate: CandidateOut
     match_score: float
-    match_type: str                         # Direct / Near Match / Adjacent
+    match_type: str
     matched_skills: List[str] = []
     missing_skills: List[str] = []
     explanation: str = ""
