@@ -1,0 +1,16 @@
+fastapi
+uvicorn
+python-dotenv
+httpx
+msal
+openai
+azure-search-documents
+azure-core
+python-docx
+pypdf
+pydantic
+pydantic-settings
+sqlalchemy
+aiosqlite
+python-multipart
+tiktoken
