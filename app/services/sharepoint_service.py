@@ -88,7 +88,7 @@ class SharePointService:
 
     # ── Upload file ──────────────────────────────────────────────────────────
 
-    async def upload_file_to_archive(self, file_bytes: bytes, file_name: str, source: str) -> bool:
+    async def upload_file_to_archive(self, file_bytes: bytes, file_name: str, source: str) -> str | None:
         """
         Upload a CV file to the central SharePoint archive folder.
         Organizes files by source: /All_CVs/{source}/{file_name}
@@ -99,7 +99,7 @@ class SharePointService:
             source: Source type (SharePoint, Teams, IMS, Upload, LocalFolder, etc.)
         
         Returns:
-            True if upload successful, False otherwise
+            SharePoint web URL if upload successful, None otherwise
         """
         try:
             archive_folder = settings.sharepoint_archive_folder_path.strip("/")
@@ -124,12 +124,15 @@ class SharePointService:
                 )
                 
                 if resp.status_code in (200, 201):
-                    logger.info(f"Uploaded {file_name} to SharePoint: /{destination_path}")
-                    return True
+                    # Extract webUrl from response
+                    response_data = resp.json()
+                    web_url = response_data.get("webUrl", "")
+                    logger.info(f"Uploaded {file_name} to SharePoint: {web_url}")
+                    return web_url
                 else:
                     logger.error(f"Failed to upload {file_name}: {resp.status_code} - {resp.text}")
-                    return False
+                    return None
                     
         except Exception as e:
             logger.error(f"Error uploading {file_name} to SharePoint archive: {e}")
-            return False
+            return None

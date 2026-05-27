@@ -286,11 +286,26 @@ async def upload_single_cv(
             await db.refresh(existing)  # Ensure all attributes are loaded
             return existing
         
-        # Parse CV
+        # Upload to SharePoint archive first to get the URL
+        sharepoint_url = None
+        if settings.sharepoint_client_id and settings.sharepoint_client_secret:
+            try:
+                sharepoint_service_upload = SharePointService()
+                sharepoint_url = await sharepoint_service_upload.upload_file_to_archive(
+                    file_bytes=file_bytes,
+                    file_name=file.filename,
+                    source="Upload"
+                )
+                if not sharepoint_url:
+                    logger.warning(f"Failed to upload {file.filename} to SharePoint archive")
+            except Exception as e:
+                logger.warning(f"Failed to upload {file.filename} to SharePoint archive: {e}")
+        
+        # Parse CV with proper SharePoint URL
         candidate_data = cv_parser.process(
             file_bytes=file_bytes,
             file_name=file.filename,
-            file_url="uploaded",
+            file_url=sharepoint_url or "uploaded",  # Use SharePoint URL if available
             source="Upload"
         )
         
@@ -322,18 +337,6 @@ async def upload_single_cv(
                 await CandidateRepository.update_indexed_status(db, candidate_id, "skipped")
         else:
             await CandidateRepository.update_indexed_status(db, candidate_id, "not_required")
-        
-        # Upload to central SharePoint archive folder (organized by source)
-        if settings.sharepoint_client_id and settings.sharepoint_client_secret:
-            try:
-                sharepoint_service_upload = SharePointService()
-                await sharepoint_service_upload.upload_file_to_archive(
-                    file_bytes=file_bytes,
-                    file_name=file.filename,
-                    source="Upload"
-                )
-            except Exception as e:
-                logger.warning(f"Failed to upload {file.filename} to SharePoint archive: {e}")
         
         # Refresh to load all attributes before returning
         await db.refresh(candidate)
