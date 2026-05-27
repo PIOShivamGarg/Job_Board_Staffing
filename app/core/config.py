@@ -32,6 +32,10 @@ class Settings(BaseSettings):
     teams_channel_id: str = ""
     teams_days_back: int = 30
     
+    # IMS (Interview Management System)
+    ims_api_base_url: str = ""
+    ims_bearer_token: str = ""
+    
     # Local file ingestion (for testing without SharePoint)
     local_cv_folder: str = "./local_cvs"
 

@@ -9,6 +9,7 @@ from app.models.schemas import CandidateOut, IngestResponse
 from app.repositories.candidate_repository import CandidateRepository
 from app.services.sharepoint_service import SharePointService
 from app.services.teams_service import TeamsService
+from app.services.ims_service import IMSService
 from app.services.cv_parser_service import CVParserService
 from app.services.search_service import AzureSearchService
 
@@ -485,3 +486,126 @@ async def ingest_from_teams(db: AsyncSession = Depends(get_db)):
     except Exception as e:
         logger.error(f"Teams ingestion failed: {e}")
         raise HTTPException(status_code=500, detail=f"Teams ingestion failed: {str(e)}")
+
+
+@router.post("/ims", response_model=IngestResponse)
+async def ingest_from_ims(db: AsyncSession = Depends(get_db)):
+    """
+    Fetch candidates from IMS (Interview Management System), download resumes,
+    parse them, store in SQLite, and optionally index in Azure AI Search.
+    """
+    logger.info("Starting IMS ingestion...")
+    
+    if not settings.ims_api_base_url or not settings.ims_bearer_token:
+        raise HTTPException(
+            status_code=400,
+            detail="IMS API credentials not configured. Please set IMS_API_BASE_URL and IMS_BEARER_TOKEN in .env"
+        )
+    
+    ims_service = IMSService()
+    cv_parser = CVParserService()
+    search_service = AzureSearchService() if settings.azure_search_endpoint else None
+    
+    try:
+        # 1. Fetch resumes from IMS (page=1, per_page=10)
+        resumes = await ims_service.get_resumes(page=1, per_page=10)
+        logger.info(f"Fetched {len(resumes)} resumes from IMS")
+        
+        if not resumes:
+            return IngestResponse(
+                message="No resumes found in IMS",
+                files_found=0,
+                files_processed=0,
+                failed=[]
+            )
+        
+        processed = 0
+        failed_files = []
+        
+        # 2. Process each resume
+        for resume_info in resumes:
+            try:
+                file_name = resume_info["filename"]
+                file_bytes = resume_info["content"]
+                
+                logger.info(f"Processing IMS resume: {file_name}")
+                
+                # Upload to SharePoint archive first
+                sharepoint_url = None
+                if settings.sharepoint_client_id and settings.sharepoint_client_secret:
+                    try:
+                        sharepoint_service = SharePointService()
+                        sharepoint_url = await sharepoint_service.upload_file_to_archive(
+                            file_bytes=file_bytes,
+                            file_name=file_name,
+                            source="IMS"
+                        )
+                        logger.info(f"Uploaded {file_name} to SharePoint: {sharepoint_url}")
+                    except Exception as e:
+                        logger.warning(f"Failed to upload {file_name} to SharePoint: {e}")
+                
+                # Parse the CV
+                candidate_data = cv_parser.process(
+                    file_bytes=file_bytes,
+                    file_name=file_name,
+                    file_url=sharepoint_url or "IMS",
+                    source="IMS"
+                )
+                
+                if not candidate_data:
+                    logger.warning(f"Failed to parse {file_name}")
+                    failed_files.append(file_name)
+                    continue
+                
+                # Extract raw_text from candidate_data
+                raw_text = candidate_data.__dict__.get("raw_text", "")
+                
+                # Check if candidate already exists
+                candidate_id = cv_parser.generate_candidate_id(file_name)
+                existing = await CandidateRepository.get_by_id(db, candidate_id)
+                
+                if existing:
+                    logger.info(f"Candidate {candidate_id} already exists, skipping...")
+                    continue
+                
+                # Create candidate in database
+                candidate = await CandidateRepository.create(
+                    db=db,
+                    candidate_data=candidate_data,
+                    candidate_id=candidate_id,
+                    raw_text=raw_text
+                )
+                logger.info(f"Created candidate: {candidate.full_name} (ID: {candidate.id})")
+                
+                # Index in Azure AI Search if available
+                if search_service and settings.azure_search_endpoint:
+                    try:
+                        index_success = search_service.upsert_candidate(candidate)
+                        status = "yes" if index_success else "failed"
+                        await CandidateRepository.update_indexed_status(db, candidate.id, status)
+                    except Exception as e:
+                        logger.warning(f"Indexing skipped for {file_name}: {e}")
+                        await CandidateRepository.update_indexed_status(db, candidate.id, "skipped")
+                else:
+                    await CandidateRepository.update_indexed_status(db, candidate.id, "not_required")
+                
+                processed += 1
+                logger.info(f"Processed {file_name} from IMS")
+                
+            except Exception as e:
+                logger.error(f"Error processing {resume_info.get('filename', 'unknown')}: {e}")
+                failed_files.append(resume_info.get('filename', 'unknown'))
+        
+        return IngestResponse(
+            message=f"IMS ingestion complete. Processed {processed}/{len(resumes)} resumes.",
+            files_found=len(resumes),
+            files_processed=processed,
+            failed=failed_files
+        )
+        
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"IMS ingestion failed: {e}")
+        raise HTTPException(status_code=500, detail=f"IMS ingestion failed: {str(e)}")
+
