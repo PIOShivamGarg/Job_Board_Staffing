@@ -261,7 +261,7 @@ class TeamsService:
                         resp = await client.get(download_url, headers=self._headers())
                         resp.raise_for_status()
                         
-                        logger.info(f"✅ Downloaded {file_name} from SharePoint via Graph API")
+                        logger.info(f"Downloaded {file_name} from SharePoint via Graph API")
                         return resp.content
                     else:
                         raise ValueError(f"File not found at path: {file_path} (Status: {resp.status_code})")

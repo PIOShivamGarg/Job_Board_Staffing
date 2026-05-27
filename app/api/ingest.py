@@ -132,226 +132,6 @@ async def ingest_from_sharepoint(db: AsyncSession = Depends(get_db)):
         raise HTTPException(status_code=500, detail=f"Ingestion failed: {str(e)}")
 
 
-@router.post("/local", response_model=IngestResponse)
-async def ingest_from_local_folder(db: AsyncSession = Depends(get_db)):
-    """
-    Ingest CVs from local folder (configured in .env as LOCAL_CV_FOLDER).
-    Useful for testing without SharePoint.
-    """
-    logger.info("Starting local folder ingestion...")
-    
-    cv_parser = CVParserService()
-    search_service = AzureSearchService() if settings.azure_search_endpoint else None
-    
-    try:
-        local_folder = Path(settings.local_cv_folder)
-        
-        if not local_folder.exists():
-            raise HTTPException(
-                status_code=404,
-                detail=f"Local CV folder not found: {local_folder}. Create it and add CV files."
-            )
-        
-        # Find all PDF and DOCX files
-        cv_files = list(local_folder.glob("*.pdf")) + list(local_folder.glob("*.docx")) + list(local_folder.glob("*.doc"))
-        
-        logger.info(f"Found {len(cv_files)} CV files in {local_folder}")
-        
-        if not cv_files:
-            return IngestResponse(
-                message=f"No CV files found in {local_folder}",
-                files_found=0,
-                files_processed=0,
-                failed=[]
-            )
-        
-        processed = 0
-        failed_files = []
-        
-        for file_path in cv_files:
-            try:
-                file_name = file_path.name
-                
-                # Generate deterministic ID
-                candidate_id = cv_parser.generate_candidate_id(file_name)
-                
-                # Skip if already exists
-                if await CandidateRepository.exists(db, candidate_id):
-                    logger.info(f"Candidate {candidate_id} already exists, skipping")
-                    continue
-                
-                # Read file
-                file_bytes = file_path.read_bytes()
-                
-                # Parse CV
-                candidate_data = cv_parser.process(
-                    file_bytes=file_bytes,
-                    file_name=file_name,
-                    file_url=str(file_path),
-                    source="LocalFolder"
-                )
-                
-                if not candidate_data:
-                    logger.warning(f"Failed to parse {file_name}")
-                    failed_files.append(file_name)
-                    continue
-                
-                # Extract raw_text
-                raw_text = candidate_data.__dict__.get("raw_text", "")
-                
-                # Save to database
-                candidate = await CandidateRepository.create(
-                    db=db,
-                    candidate_data=candidate_data,
-                    candidate_id=candidate_id,
-                    raw_text=raw_text
-                )
-                
-                # Index in Azure AI Search (OPTIONAL)
-                if search_service and settings.azure_search_endpoint:
-                    try:
-                        index_success = search_service.upsert_candidate(candidate)
-                        status = "yes" if index_success else "failed"
-                        await CandidateRepository.update_indexed_status(db, candidate_id, status)
-                    except Exception as e:
-                        logger.warning(f"Indexing skipped for {file_name}: {e}")
-                        await CandidateRepository.update_indexed_status(db, candidate_id, "skipped")
-                else:
-                    await CandidateRepository.update_indexed_status(db, candidate_id, "not_required")
-                
-                # Upload to central SharePoint archive folder (organized by source)
-                if settings.sharepoint_client_id and settings.sharepoint_client_secret:
-                    try:
-                        sharepoint_service = SharePointService()
-                        await sharepoint_service.upload_file_to_archive(
-                            file_bytes=file_bytes,
-                            file_name=file_name,
-                            source="LocalFolder"
-                        )
-                    except Exception as e:
-                        logger.warning(f"Failed to upload {file_name} to SharePoint archive: {e}")
-                
-                processed += 1
-                logger.info(f"Processed {file_name}")
-                
-            except Exception as e:
-                logger.error(f"Error processing {file_path.name}: {e}")
-                failed_files.append(file_path.name)
-        
-        return IngestResponse(
-            message=f"Local ingestion complete. Processed {processed}/{len(cv_files)} files.",
-            files_found=len(cv_files),
-            files_processed=processed,
-            failed=failed_files
-        )
-        
-    except HTTPException:
-        raise
-    except Exception as e:
-        logger.error(f"Local ingestion failed: {e}")
-        raise HTTPException(status_code=500, detail=f"Local ingestion failed: {str(e)}")
-
-
-@router.post("/upload", response_model=CandidateOut)
-async def upload_single_cv(
-    file: UploadFile = File(...),
-    db: AsyncSession = Depends(get_db)
-):
-    """
-    Upload a single CV file for processing.
-    Supports PDF and DOCX files.
-    """
-    logger.info(f"Uploading single CV: {file.filename}")
-    
-    # Validate file type
-    if not file.filename.lower().endswith(('.pdf', '.docx', '.doc')):
-        raise HTTPException(
-            status_code=400,
-            detail="Only PDF and DOCX files are supported"
-        )
-    
-    cv_parser = CVParserService()
-    search_service = AzureSearchService() if settings.azure_search_endpoint else None
-    
-    try:
-        # Read file bytes
-        file_bytes = await file.read()
-        
-        # Generate deterministic ID
-        candidate_id = cv_parser.generate_candidate_id(file.filename)
-        
-        # Check if already exists
-        existing = await CandidateRepository.get_by_id(db, candidate_id)
-        if existing:
-            logger.info(f"Candidate {candidate_id} already exists, returning existing")
-            await db.refresh(existing)  # Ensure all attributes are loaded
-            return existing
-        
-        # Upload to SharePoint archive first to get the URL
-        sharepoint_url = None
-        if settings.sharepoint_client_id and settings.sharepoint_client_secret:
-            try:
-                sharepoint_service_upload = SharePointService()
-                sharepoint_url = await sharepoint_service_upload.upload_file_to_archive(
-                    file_bytes=file_bytes,
-                    file_name=file.filename,
-                    source="Upload"
-                )
-                if not sharepoint_url:
-                    logger.warning(f"Failed to upload {file.filename} to SharePoint archive")
-            except Exception as e:
-                logger.warning(f"Failed to upload {file.filename} to SharePoint archive: {e}")
-        
-        # Parse CV with proper SharePoint URL
-        candidate_data = cv_parser.process(
-            file_bytes=file_bytes,
-            file_name=file.filename,
-            file_url=sharepoint_url or "uploaded",  # Use SharePoint URL if available
-            source="Upload"
-        )
-        
-        if not candidate_data:
-            raise HTTPException(
-                status_code=422,
-                detail=f"Failed to parse CV: {file.filename}"
-            )
-        
-        # Extract raw_text
-        raw_text = candidate_data.__dict__.get("raw_text", "")
-        
-        # Save to database
-        candidate = await CandidateRepository.create(
-            db=db,
-            candidate_data=candidate_data,
-            candidate_id=candidate_id,
-            raw_text=raw_text
-        )
-        
-        # Index in Azure AI Search (OPTIONAL)
-        if search_service and settings.azure_search_endpoint:
-            try:
-                index_success = search_service.upsert_candidate(candidate)
-                status = "yes" if index_success else "failed"
-                await CandidateRepository.update_indexed_status(db, candidate_id, status)
-            except Exception as e:
-                logger.warning(f"Indexing skipped: {e}")
-                await CandidateRepository.update_indexed_status(db, candidate_id, "skipped")
-        else:
-            await CandidateRepository.update_indexed_status(db, candidate_id, "not_required")
-        
-        # Refresh to load all attributes before returning
-        await db.refresh(candidate)
-        
-        logger.info(f"Successfully uploaded and processed {file.filename}")
-        return candidate
-        
-    except HTTPException:
-        raise
-    except Exception as e:
-        logger.error(f"Upload failed: {e}")
-        raise HTTPException(status_code=500, detail=f"Upload failed: {str(e)}")
-
-
 @router.post("/teams", response_model=IngestResponse)
 async def ingest_from_teams(db: AsyncSession = Depends(get_db)):
     """
@@ -608,4 +388,224 @@ async def ingest_from_ims(db: AsyncSession = Depends(get_db)):
     except Exception as e:
         logger.error(f"IMS ingestion failed: {e}")
         raise HTTPException(status_code=500, detail=f"IMS ingestion failed: {str(e)}")
+    
+
+@router.post("/local", response_model=IngestResponse)
+async def ingest_from_local_folder(db: AsyncSession = Depends(get_db)):
+    """
+    Ingest CVs from local folder (configured in .env as LOCAL_CV_FOLDER).
+    Useful for testing without SharePoint.
+    """
+    logger.info("Starting local folder ingestion...")
+    
+    cv_parser = CVParserService()
+    search_service = AzureSearchService() if settings.azure_search_endpoint else None
+    
+    try:
+        local_folder = Path(settings.local_cv_folder)
+        
+        if not local_folder.exists():
+            raise HTTPException(
+                status_code=404,
+                detail=f"Local CV folder not found: {local_folder}. Create it and add CV files."
+            )
+        
+        # Find all PDF and DOCX files
+        cv_files = list(local_folder.glob("*.pdf")) + list(local_folder.glob("*.docx")) + list(local_folder.glob("*.doc"))
+        
+        logger.info(f"Found {len(cv_files)} CV files in {local_folder}")
+        
+        if not cv_files:
+            return IngestResponse(
+                message=f"No CV files found in {local_folder}",
+                files_found=0,
+                files_processed=0,
+                failed=[]
+            )
+        
+        processed = 0
+        failed_files = []
+        
+        for file_path in cv_files:
+            try:
+                file_name = file_path.name
+                
+                # Generate deterministic ID
+                candidate_id = cv_parser.generate_candidate_id(file_name)
+                
+                # Skip if already exists
+                if await CandidateRepository.exists(db, candidate_id):
+                    logger.info(f"Candidate {candidate_id} already exists, skipping")
+                    continue
+                
+                # Read file
+                file_bytes = file_path.read_bytes()
+                
+                # Parse CV
+                candidate_data = cv_parser.process(
+                    file_bytes=file_bytes,
+                    file_name=file_name,
+                    file_url=str(file_path),
+                    source="LocalFolder"
+                )
+                
+                if not candidate_data:
+                    logger.warning(f"Failed to parse {file_name}")
+                    failed_files.append(file_name)
+                    continue
+                
+                # Extract raw_text
+                raw_text = candidate_data.__dict__.get("raw_text", "")
+                
+                # Save to database
+                candidate = await CandidateRepository.create(
+                    db=db,
+                    candidate_data=candidate_data,
+                    candidate_id=candidate_id,
+                    raw_text=raw_text
+                )
+                
+                # Index in Azure AI Search (OPTIONAL)
+                if search_service and settings.azure_search_endpoint:
+                    try:
+                        index_success = search_service.upsert_candidate(candidate)
+                        status = "yes" if index_success else "failed"
+                        await CandidateRepository.update_indexed_status(db, candidate_id, status)
+                    except Exception as e:
+                        logger.warning(f"Indexing skipped for {file_name}: {e}")
+                        await CandidateRepository.update_indexed_status(db, candidate_id, "skipped")
+                else:
+                    await CandidateRepository.update_indexed_status(db, candidate_id, "not_required")
+                
+                # Upload to central SharePoint archive folder (organized by source)
+                if settings.sharepoint_client_id and settings.sharepoint_client_secret:
+                    try:
+                        sharepoint_service = SharePointService()
+                        await sharepoint_service.upload_file_to_archive(
+                            file_bytes=file_bytes,
+                            file_name=file_name,
+                            source="LocalFolder"
+                        )
+                    except Exception as e:
+                        logger.warning(f"Failed to upload {file_name} to SharePoint archive: {e}")
+                
+                processed += 1
+                logger.info(f"Processed {file_name}")
+                
+            except Exception as e:
+                logger.error(f"Error processing {file_path.name}: {e}")
+                failed_files.append(file_path.name)
+        
+        return IngestResponse(
+            message=f"Local ingestion complete. Processed {processed}/{len(cv_files)} files.",
+            files_found=len(cv_files),
+            files_processed=processed,
+            failed=failed_files
+        )
+        
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"Local ingestion failed: {e}")
+        raise HTTPException(status_code=500, detail=f"Local ingestion failed: {str(e)}")
+
+
+@router.post("/upload", response_model=CandidateOut)
+async def upload_single_cv(
+    file: UploadFile = File(...),
+    db: AsyncSession = Depends(get_db)
+):
+    """
+    Upload a single CV file for processing.
+    Supports PDF and DOCX files.
+    """
+    logger.info(f"Uploading single CV: {file.filename}")
+    
+    # Validate file type
+    if not file.filename.lower().endswith(('.pdf', '.docx', '.doc')):
+        raise HTTPException(
+            status_code=400,
+            detail="Only PDF and DOCX files are supported"
+        )
+    
+    cv_parser = CVParserService()
+    search_service = AzureSearchService() if settings.azure_search_endpoint else None
+    
+    try:
+        # Read file bytes
+        file_bytes = await file.read()
+        
+        # Generate deterministic ID
+        candidate_id = cv_parser.generate_candidate_id(file.filename)
+        
+        # Check if already exists
+        existing = await CandidateRepository.get_by_id(db, candidate_id)
+        if existing:
+            logger.info(f"Candidate {candidate_id} already exists, returning existing")
+            await db.refresh(existing)  # Ensure all attributes are loaded
+            return existing
+        
+        # Upload to SharePoint archive first to get the URL
+        sharepoint_url = None
+        if settings.sharepoint_client_id and settings.sharepoint_client_secret:
+            try:
+                sharepoint_service_upload = SharePointService()
+                sharepoint_url = await sharepoint_service_upload.upload_file_to_archive(
+                    file_bytes=file_bytes,
+                    file_name=file.filename,
+                    source="Upload"
+                )
+                if not sharepoint_url:
+                    logger.warning(f"Failed to upload {file.filename} to SharePoint archive")
+            except Exception as e:
+                logger.warning(f"Failed to upload {file.filename} to SharePoint archive: {e}")
+        
+        # Parse CV with proper SharePoint URL
+        candidate_data = cv_parser.process(
+            file_bytes=file_bytes,
+            file_name=file.filename,
+            file_url=sharepoint_url or "uploaded",  # Use SharePoint URL if available
+            source="Upload"
+        )
+        
+        if not candidate_data:
+            raise HTTPException(
+                status_code=422,
+                detail=f"Failed to parse CV: {file.filename}"
+            )
+        
+        # Extract raw_text
+        raw_text = candidate_data.__dict__.get("raw_text", "")
+        
+        # Save to database
+        candidate = await CandidateRepository.create(
+            db=db,
+            candidate_data=candidate_data,
+            candidate_id=candidate_id,
+            raw_text=raw_text
+        )
+        
+        # Index in Azure AI Search (OPTIONAL)
+        if search_service and settings.azure_search_endpoint:
+            try:
+                index_success = search_service.upsert_candidate(candidate)
+                status = "yes" if index_success else "failed"
+                await CandidateRepository.update_indexed_status(db, candidate_id, status)
+            except Exception as e:
+                logger.warning(f"Indexing skipped: {e}")
+                await CandidateRepository.update_indexed_status(db, candidate_id, "skipped")
+        else:
+            await CandidateRepository.update_indexed_status(db, candidate_id, "not_required")
+        
+        # Refresh to load all attributes before returning
+        await db.refresh(candidate)
+        
+        logger.info(f"Successfully uploaded and processed {file.filename}")
+        return candidate
+        
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"Upload failed: {e}")
+        raise HTTPException(status_code=500, detail=f"Upload failed: {str(e)}")
 
