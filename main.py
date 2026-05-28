@@ -6,7 +6,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from app.db.database import init_db
 from app.core.config import get_settings
 from app.services.search_service import AzureSearchService
-from app.api import ingest, search, candidates
+from app.api import ingest, candidates, agent_tools
 
 logging.basicConfig(
     level=logging.INFO,
@@ -67,8 +67,8 @@ app.add_middleware(
 
 
 app.include_router(ingest.router)
-app.include_router(search.router)
 app.include_router(candidates.router)
+app.include_router(agent_tools.router)
 
 
 @app.get("/health", tags=["Health"])
@@ -95,7 +95,9 @@ async def root():
         "endpoints": {
             "ingest": "/api/ingest",
             "search": "/api/search",
-            "candidates": "/api/candidates"
+            "candidates": "/api/candidates",
+            "compare": "/api/candidates/compare",
+            "shortlist": "/api/shortlist"
         }
     }
 
